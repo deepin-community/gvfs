@@ -1,3 +1,9 @@
+gvfs (1.54.2-2deepin9) unstable; urgency=medium
+
+  * fix(mtp): reject file names that exceed the PTP string limit
+
+ -- Zhang Sheng <zhangsheng@uniontech.com>  Fri, 11 Dec 2026 10:12:07 +0800
+
 gvfs (1.54.2-2deepin8) unstable; urgency=medium
 
   * chore: deprecate google backend and default it to off

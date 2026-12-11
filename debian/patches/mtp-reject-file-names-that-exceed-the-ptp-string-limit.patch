@@ -1,0 +1,133 @@
+From a34db2c20a857c7039740135ec020bb850198394 Mon Sep 17 00:00:00 2001
+From: Zhang Sheng <zhangsheng@uniontech.com>
+Date: Fri, 16 Oct 2026 10:54:59 +0800
+Subject: [PATCH] mtp: Reject file names that exceed the PTP string limit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+MTP file names are PTP strings, which are limited to 255 characters
+including the terminating NUL character (MTP 1.1 spec, section 3.2.3),
+so at most 254 characters can be used.  On top of that, libmtp clamps
+the UTF-8 name to 255 bytes before converting it to UTF-16, so names
+using multi-byte characters may be truncated even when they are within
+the character limit.
+
+libmtp reports no error for such names: it silently truncates them, or
+drops them entirely, while packing the ObjectInfo dataset.  This leaves
+an object with a truncated or empty name on the device, while the
+backend cache keeps the name the caller used.  Reject those names with
+G_IO_ERROR_FILENAME_TOO_LONG before talking to the device, in every
+handler that sends a name, including rename and move.
+
+Log: 修复MTP文件名超过PTP字符串长度限制时设备端名称被截断或丢失的问题
+PMS: BUG-379165
+Influence: 创建、推送、重命名、移动等操作在文件名超过PTP字符串长度限制时会提前返回 G_IO_ERROR_FILENAME_TOO_LONG，避免设备上出现截断或空文件名。
+Signed-off-by: Zhang Sheng <zhangsheng@uniontech.com>
+---
+ daemon/gvfsbackendmtp.c | 50 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/daemon/gvfsbackendmtp.c b/daemon/gvfsbackendmtp.c
+index 2fa827e52..d7bff4783 100644
+--- a/daemon/gvfsbackendmtp.c
++++ b/daemon/gvfsbackendmtp.c
+@@ -85,6 +85,18 @@
+ #define EVENT_POLL_PERIOD { 1, 0 }
+ #endif
+ 
++/* MTP file names are PTP strings, which are limited to 255 characters
++ * including the terminating NUL character (MTP 1.1 specification, section
++ * 3.2.3).  That leaves 254 usable characters.
++ *
++ * On top of that, libmtp converts the name from UTF-8 to UTF-16 but clamps
++ * the input to 255 bytes before converting, and drops names that end up with
++ * more than 254 characters, so a name can also be unusable based on its UTF-8
++ * byte length even when it is within the character limit.
++ */
++#define MTP_MAX_FILENAME_CHARACTERS 254
++#define MTP_MAX_FILENAME_BYTES      255
++
+ /************************************************
+  * Private Types
+  ************************************************/
+@@ -602,6 +614,29 @@
+ }
+ 
+ 
++/* MTP file names are PTP strings, see section 3.2.3 of the MTP 1.1
++ * specification for the character limit, and MTP_MAX_FILENAME_* above for the
++ * additional limit imposed by libmtp.  Names that exceed either limit are not
++ * reported as errors by libmtp: they are silently truncated or dropped while
++ * the ObjectInfo dataset is packed, which leaves an object with a truncated or
++ * empty name on the device while the backend cache keeps the original name.
++ * Reject such names up front instead.
++ */
++static gboolean
++check_filename_length (GVfsJob *job, const char *name)
++{
++  if (strlen (name) <= MTP_MAX_FILENAME_BYTES &&
++      g_utf8_strlen (name, -1) <= MTP_MAX_FILENAME_CHARACTERS)
++    return TRUE;
++
++  g_vfs_job_failed_literal (job,
++                            G_IO_ERROR, G_IO_ERROR_FILENAME_TOO_LONG,
++                            _("File name too long"));
++
++  return FALSE;
++}
++
++
+ /************************************************
+  * Mounts
+  ************************************************/
+@@ -1731,6 +1766,9 @@
+     goto exit;
+   }
+ 
++  if (!check_filename_length (G_VFS_JOB (job), base_name))
++    goto exit;
++
+   LIBMTP_mtpdevice_t *device;
+   device = G_VFS_BACKEND_MTP (backend)->device;
+ 
+@@ -2103,6 +2141,9 @@
+     goto exit;
+   }
+ 
++  if (!check_filename_length (G_VFS_JOB (job), filename))
++    goto exit;
++
+   LIBMTP_mtpdevice_t *device;
+   device = G_VFS_BACKEND_MTP (backend)->device;
+ 
+@@ -2281,6 +2322,9 @@
+   g_debug ("(I) do_set_display_name '%s' --> '%s'\n", filename, display_name);
+   g_mutex_lock (&G_VFS_BACKEND_MTP (backend)->mutex);
+ 
++  if (!check_filename_length (G_VFS_JOB (job), display_name))
++    goto exit;
++
+   CacheEntry *entry = get_cache_entry (G_VFS_BACKEND_MTP (backend), filename);
+   if (entry == NULL) {
+     g_vfs_job_failed_literal (G_VFS_JOB (job),
+@@ -2659,6 +2703,9 @@
+     goto exit;
+   }
+ 
++  if (!check_filename_length (G_VFS_JOB (job), basename))
++    goto exit;
++
+   LIBMTP_mtpdevice_t *device;
+   device = G_VFS_BACKEND_MTP (backend)->device;
+ 
+@@ -3002,6 +3049,9 @@
+     goto exit;
+   }
+ 
++  if (!check_filename_length (G_VFS_JOB (job), filename))
++    goto exit;
++
+   LIBMTP_mtpdevice_t *device;
+   device = G_VFS_BACKEND_MTP (backend)->device;
+ 
